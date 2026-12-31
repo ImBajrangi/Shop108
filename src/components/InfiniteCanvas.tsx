@@ -11,22 +11,16 @@ interface InfiniteCanvasProps {
 }
 
 const CELL = 280;
-const BASE_COLS = 8;
-const BASE_ROWS = 8;
-const BASE_PERIOD_X = BASE_COLS * CELL; // 2240
-const BASE_PERIOD_Y = BASE_ROWS * CELL; // 2240
-const WRAP_PAD = CELL * 1.3; // 364px offscreen cushion on EVERY edge
-const LERP_CAM = 0.09;
-const LERP_PARALLAX = 0.055;
-const PARALLAX_AMP = 50;
+const WRAP_PAD = 300;
 const MOBILE_SCALE = 0.66;
 const TABLET_SCALE = 0.84;
 const MIN_USER_ZOOM = 0.6;
 const MAX_USER_ZOOM = 2.0;
 const DRAG_THRESHOLD = 6;
+const PARALLAX_AMP = 46;
 const CAM_KEY = 'kora:camera';
 
-// Full 8x8 Latin-square row shifts — every SKU appears ONCE per row & column, zero clustering anywhere
+// Latin-square row shifts — zero horizontal/vertical duplicate adjacency across torus seams
 const ROW_SHIFTS = [0, 3, 6, 1, 4, 7, 2, 5];
 
 function seeded(n: number): number {
@@ -40,12 +34,15 @@ function getBaseScale(vw: number): number {
   return 1;
 }
 
-function calcCopies(vw: number, vh: number, scale: number): { cx: number; cy: number } {
-  const worldW = vw / scale;
-  const worldH = vh / scale;
-  const cx = Math.min(3, Math.max(1, Math.ceil((worldW + WRAP_PAD * 2) / BASE_PERIOD_X)));
-  const cy = Math.min(3, Math.max(1, Math.ceil((worldH + WRAP_PAD * 2) / BASE_PERIOD_Y)));
-  return { cx, cy };
+/**
+ * Fixed pool computed strictly for the deepest zoom-out (MIN_USER_ZOOM) so pinching
+ * on mobile NEVER changes tile count, NEVER re-renders React, and NEVER drops frames.
+ */
+function calcPoolDims(vw: number, vh: number): { cols: number; rows: number } {
+  const minScale = getBaseScale(vw) * MIN_USER_ZOOM;
+  const cols = Math.min(14, Math.max(6, Math.ceil((vw / minScale + WRAP_PAD * 2) / CELL)));
+  const rows = Math.min(12, Math.max(7, Math.ceil((vh / minScale + WRAP_PAD * 2) / CELL)));
+  return { cols, rows };
 }
 
 interface TileSpec {
@@ -56,6 +53,12 @@ interface TileSpec {
   x: number;
   y: number;
   dimBar: string;
+}
+
+interface VelocitySample {
+  x: number;
+  y: number;
+  t: number;
 }
 
 export function InfiniteCanvas({
@@ -70,13 +73,15 @@ export function InfiniteCanvas({
   const coordXRef = useRef<HTMLSpanElement | null>(null);
   const coordYRef = useRef<HTMLSpanElement | null>(null);
   const speedRef = useRef<HTMLSpanElement | null>(null);
+  const desktopZoomRef = useRef<HTMLButtonElement | null>(null);
+  const mobileZoomTextRef = useRef<HTMLSpanElement | null>(null);
   const tileNodesRef = useRef<Array<{ el: HTMLElement; x: number; y: number }>>([]);
   const movedRef = useRef(false);
   const readyRef = useRef(ready);
   const gridAnnouncedRef = useRef(false);
 
-  // Persistent camera state so dynamic copy-count changes at deep zoom-out NEVER jump or reset
   const userZoomRef = useRef(1);
+  const isZoomedRef = useRef(false);
   const camRef = useRef<{
     targetX: number;
     targetY: number;
@@ -85,55 +90,53 @@ export function InfiniteCanvas({
     initialized: boolean;
   }>({ targetX: 0, targetY: 0, currentX: 0, currentY: 0, initialized: false });
 
-  const zoomApiRef = useRef<{ setZoom: (z: number) => void } | null>(null);
-  const [zoomPct, setZoomPct] = useState(100);
-  const [copies, setCopies] = useState<{ cx: number; cy: number }>(() => {
-    if (typeof window === 'undefined') return { cx: 1, cy: 1 };
-    const s = getBaseScale(window.innerWidth);
-    return calcCopies(window.innerWidth, window.innerHeight, s);
+  const zoomApiRef = useRef<{ setZoom: (z: number, anchorX?: number, anchorY?: number) => void } | null>(null);
+
+  // Boolean state ONLY flips once when crossing 100% — zero React re-renders during pinch!
+  const [isZoomed, setIsZoomed] = useState(false);
+
+  const [dims, setDims] = useState<{ cols: number; rows: number }>(() => {
+    if (typeof window === 'undefined') return { cols: 8, rows: 8 };
+    return calcPoolDims(window.innerWidth, window.innerHeight);
   });
 
   useEffect(() => {
     readyRef.current = ready;
   }, [ready]);
 
-  const periodX = copies.cx * BASE_PERIOD_X;
-  const periodY = copies.cy * BASE_PERIOD_Y;
+  const periodX = dims.cols * CELL;
+  const periodY = dims.rows * CELL;
 
   const tiles = useMemo<TileSpec[]>(() => {
     const list: TileSpec[] = [];
-    for (let repY = 0; repY < copies.cy; repY++) {
-      for (let repX = 0; repX < copies.cx; repX++) {
-        for (let ry = 0; ry < BASE_ROWS; ry++) {
-          const shift = ROW_SHIFTS[ry % ROW_SHIFTS.length];
-          for (let col = 0; col < BASE_COLS; col++) {
-            const seed = col * 37 + ry * 91 + 17;
-            const pIdx = (col + shift) % products.length;
-            const product = products[pIdx];
-            const w = Math.round(128 + seeded(seed + 1) * 32); // 128px – 160px
-            const h = Math.round(w * 1.25);
-            const jitterX = (seeded(seed + 2) - 0.5) * 24;
-            const jitterY = (seeded(seed + 3) - 0.5) * 22;
-            const x = repX * BASE_PERIOD_X + col * CELL + (CELL - w) / 2 + jitterX;
-            const y = repY * BASE_PERIOD_Y + ry * CELL + (CELL - h) / 2 + jitterY;
-            const serialNum = ((ry * BASE_COLS + col) % 64) + 1;
-            const bulk = product.tiers.find((t) => t.tier === '50')?.unitPriceInr ?? 0;
+    for (let ry = 0; ry < dims.rows; ry++) {
+      const shift = ROW_SHIFTS[ry % ROW_SHIFTS.length];
+      for (let col = 0; col < dims.cols; col++) {
+        const seed = col * 37 + ry * 91 + 17;
+        const pIdx = (col + shift) % products.length;
+        const product = products[pIdx];
+        const w = Math.round(128 + seeded(seed + 1) * 32);
+        const h = Math.round(w * 1.25);
+        const jitterX = (seeded(seed + 2) - 0.5) * 24;
+        const jitterY = (seeded(seed + 3) - 0.5) * 22;
+        const x = col * CELL + (CELL - w) / 2 + jitterX;
+        const y = ry * CELL + (CELL - h) / 2 + jitterY;
+        const serialNum = ((ry * dims.cols + col) % 64) + 1;
+        const bulk = product.tiers.find((t) => t.tier === '50')?.unitPriceInr ?? 0;
 
-            list.push({
-              id: `${repX}_${repY}_${col}_${ry}`,
-              product,
-              serial: `N°${String(serialNum).padStart(3, '0')}`,
-              w,
-              x,
-              y,
-              dimBar: `${formatInr(bulk)} / unit`,
-            });
-          }
-        }
+        list.push({
+          id: `${col}_${ry}`,
+          product,
+          serial: `N°${String(serialNum).padStart(3, '0')}`,
+          w,
+          x,
+          y,
+          dimBar: `${formatInr(bulk)} / unit`,
+        });
       }
     }
     return list;
-  }, [products, copies.cx, copies.cy]);
+  }, [products, dims.cols, dims.rows]);
 
   useEffect(() => {
     const mainEl = mainRef.current;
@@ -142,22 +145,46 @@ export function InfiniteCanvas({
     if (!mainEl || !bgEl || !worldEl) return;
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let isDesktop = window.innerWidth >= 768;
+    let lastResizeW = window.innerWidth;
+    let lastResizeH = window.innerHeight;
 
     let scale = getBaseScale(window.innerWidth) * userZoomRef.current;
     const center = {
-      x: window.innerWidth / scale / 2 - BASE_PERIOD_X / 2,
-      y: window.innerHeight / scale / 2 - BASE_PERIOD_Y / 2,
+      x: window.innerWidth / scale / 2 - periodX / 2,
+      y: window.innerHeight / scale / 2 - periodY / 2,
+    };
+
+    const syncZoomLabels = (z: number) => {
+      const pct = `${Math.round(z * 100)}%`;
+      if (desktopZoomRef.current) desktopZoomRef.current.textContent = pct;
+      if (mobileZoomTextRef.current) mobileZoomTextRef.current.textContent = `${pct} · Reset`;
+      const zoomedNow = Math.abs(z - 1) > 0.015;
+      if (zoomedNow !== isZoomedRef.current) {
+        isZoomedRef.current = zoomedNow;
+        setIsZoomed(zoomedNow);
+      }
+    };
+
+    // Pure GPU transform on oversized (-840px) grid background layer — zero repaint per frame,
+    // pixel-locked to world cell crosshairs across 60%–200% zoom with >= 280px bleed margin!
+    const BG_PAD = 840;
+    const applyGridTransform = (ox: number, oy: number) => {
+      const cellScaled = CELL * scale;
+      const gx = mod((ox - CELL / 2) * scale + BG_PAD, cellScaled) - cellScaled;
+      const gy = mod((oy - CELL / 2) * scale + BG_PAD, cellScaled) - cellScaled;
+      bgEl.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
     };
 
     const applyScale = () => {
       scale = getBaseScale(window.innerWidth) * userZoomRef.current;
-      center.x = window.innerWidth / scale / 2 - BASE_PERIOD_X / 2;
-      center.y = window.innerHeight / scale / 2 - BASE_PERIOD_Y / 2;
+      isDesktop = window.innerWidth >= 768;
+      center.x = window.innerWidth / scale / 2 - periodX / 2;
+      center.y = window.innerHeight / scale / 2 - periodY / 2;
       worldEl.style.transform = `scale(${scale})`;
+      // Scale background SVG cell cleanly only when zoom changes (never during pan)
       bgEl.style.backgroundSize = `${CELL * scale}px ${CELL * scale}px`;
-
-      const needed = calcCopies(window.innerWidth, window.innerHeight, scale);
-      setCopies((prev) => (prev.cx === needed.cx && prev.cy === needed.cy ? prev : needed));
+      syncZoomLabels(userZoomRef.current);
     };
     applyScale();
 
@@ -180,11 +207,22 @@ export function InfiniteCanvas({
     }
 
     const parallax = { x: 0, y: 0, tx: 0, ty: 0 };
-    const lastDelta = { x: 0, y: 0, time: 0 };
-    let pointer: { x: number; y: number; id: number } | null = null;
-    let isDragging = false;
+    const inertia = { vx: 0, vy: 0 };
+    let samples: VelocitySample[] = [];
+    let mousePointer: { x: number; y: number; id: number } | null = null;
+    let isMouseDragging = false;
+    let isTouchActive = false;
+    let isTouchDragging = false;
+    let touchStartPos = { x: 0, y: 0 };
+    let touchPrevPos = { x: 0, y: 0 };
+    let prevPinchDist = 0;
+    let prevPinchMid = { x: 0, y: 0 };
+    let zoomAnimTarget: number | null = null;
+    let zoomAnimAnchor = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+
     let prevSpeed = -1;
     let rafId = 0;
+    let lastTick = performance.now();
     let sleeping = false;
 
     tileNodesRef.current = Array.from(worldEl.querySelectorAll<HTMLElement>('[data-tile]')).map(
@@ -195,14 +233,80 @@ export function InfiniteCanvas({
       })
     );
 
-    const renderOnce = () => {
+    const commitZoomAt = (nextZ: number, anchorX: number, anchorY: number) => {
+      const clamped = clamp(MIN_USER_ZOOM, MAX_USER_ZOOM, nextZ);
+      const oldScale = scale;
+      const newScale = getBaseScale(window.innerWidth) * clamped;
+      if (Math.abs(newScale - oldScale) < 0.0001) return;
+
+      const cam = camRef.current;
+      // Anchor zoom strictly under the user's fingers / cursor (zero viewport jump!)
+      const worldX = anchorX / oldScale - cam.currentX;
+      const worldY = anchorY / oldScale - cam.currentY;
+      cam.currentX = anchorX / newScale - worldX;
+      cam.currentY = anchorY / newScale - worldY;
+      cam.targetX = cam.currentX;
+      cam.targetY = cam.currentY;
+      userZoomRef.current = clamped;
+      scale = newScale;
+
+      worldEl.style.transform = `scale(${scale})`;
+      bgEl.style.backgroundSize = `${CELL * scale}px ${CELL * scale}px`;
+      syncZoomLabels(clamped);
+    };
+
+    const renderFrame = (dt: number) => {
       const cam = camRef.current;
       const prevX = cam.currentX;
       const prevY = cam.currentY;
-      cam.currentX += (cam.targetX - cam.currentX) * (reducedMotion ? 1 : LERP_CAM);
-      cam.currentY += (cam.targetY - cam.currentY) * (reducedMotion ? 1 : LERP_CAM);
-      parallax.x += (parallax.tx - parallax.x) * (reducedMotion ? 1 : LERP_PARALLAX);
-      parallax.y += (parallax.ty - parallax.y) * (reducedMotion ? 1 : LERP_PARALLAX);
+
+      // Smooth animated zoom (used for button clicks, Ctrl+Wheel, and double-tap reset)
+      if (zoomAnimTarget !== null) {
+        const zFactor = reducedMotion ? 1 : 1 - Math.exp(-14 * dt);
+        const diff = zoomAnimTarget - userZoomRef.current;
+        if (Math.abs(diff) < 0.002) {
+          commitZoomAt(zoomAnimTarget, zoomAnimAnchor.x, zoomAnimAnchor.y);
+          zoomAnimTarget = null;
+        } else {
+          commitZoomAt(userZoomRef.current + diff * zFactor, zoomAnimAnchor.x, zoomAnimAnchor.y);
+        }
+      }
+
+      const activeFinger = isTouchDragging || isMouseDragging;
+
+      // Native exponential inertia decay after finger/mouse release (60Hz/90Hz/120Hz identical!)
+      if (!activeFinger && (Math.abs(inertia.vx) > 0.01 || Math.abs(inertia.vy) > 0.01)) {
+        cam.targetX += inertia.vx * dt;
+        cam.targetY += inertia.vy * dt;
+        cam.currentX = cam.targetX;
+        cam.currentY = cam.targetY;
+        const decay = Math.exp(-4.6 * dt);
+        inertia.vx *= decay;
+        inertia.vy *= decay;
+        if (Math.hypot(inertia.vx, inertia.vy) < 12) {
+          inertia.vx = 0;
+          inertia.vy = 0;
+          saveCamera();
+        }
+      } else if (activeFinger || reducedMotion) {
+        // Direct 1:1 locked thumb tracking — zero rubbery lag behind finger!
+        cam.currentX = cam.targetX;
+        cam.currentY = cam.targetY;
+      } else {
+        // Crisp wheel interpolation (frame-rate independent)
+        const cFactor = 1 - Math.exp(-10 * dt);
+        cam.currentX += (cam.targetX - cam.currentX) * cFactor;
+        cam.currentY += (cam.targetY - cam.currentY) * cFactor;
+      }
+
+      if (isDesktop && !reducedMotion) {
+        const pFactor = 1 - Math.exp(-3.4 * dt);
+        parallax.x += (parallax.tx - parallax.x) * pFactor;
+        parallax.y += (parallax.ty - parallax.y) * pFactor;
+      } else {
+        parallax.x = 0;
+        parallax.y = 0;
+      }
 
       const ox = cam.currentX + parallax.x;
       const oy = cam.currentY + parallax.y;
@@ -213,33 +317,43 @@ export function InfiniteCanvas({
         node.el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
       }
 
-      bgEl.style.backgroundPosition = `${(ox - CELL / 2) * scale}px ${(oy - CELL / 2) * scale}px`;
-      if (coordXRef.current) coordXRef.current.textContent = formatLoumCoord(center.x - ox);
-      if (coordYRef.current) coordYRef.current.textContent = formatLoumCoord(center.y - oy);
+      applyGridTransform(ox, oy);
 
-      const speed = Math.round(Math.hypot(cam.currentX - prevX, cam.currentY - prevY) * 10) / 10;
-      if (speedRef.current && speed !== prevSpeed) {
-        speedRef.current.textContent = speed.toFixed(1).padStart(4, '0');
-        prevSpeed = speed;
+      // Skip DOM text writes completely on mobile (HUD is display:none there!)
+      if (isDesktop) {
+        if (coordXRef.current) coordXRef.current.textContent = formatLoumCoord(center.x - ox);
+        if (coordYRef.current) coordYRef.current.textContent = formatLoumCoord(center.y - oy);
+        const speed = Math.round(Math.hypot(cam.currentX - prevX, cam.currentY - prevY) * 10) / 10;
+        if (speedRef.current && speed !== prevSpeed) {
+          speedRef.current.textContent = speed.toFixed(1).padStart(4, '0');
+          prevSpeed = speed;
+        }
       }
     };
 
-    const tick = () => {
+    const tick = (now: number) => {
       if (document.hidden) {
         sleeping = true;
         rafId = 0;
         return;
       }
-      renderOnce();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTick) / 1000));
+      lastTick = now;
+
+      renderFrame(dt);
+
       const cam = camRef.current;
       const camErr = Math.hypot(cam.targetX - cam.currentX, cam.targetY - cam.currentY);
-      const parErr = Math.hypot(parallax.tx - parallax.x, parallax.ty - parallax.y);
-      if (!isDragging && camErr < 0.08 && parErr < 0.08) {
+      const parErr = isDesktop ? Math.hypot(parallax.tx - parallax.x, parallax.ty - parallax.y) : 0;
+      const moving = Math.hypot(inertia.vx, inertia.vy) > 0;
+      const animatingZoom = zoomAnimTarget !== null;
+
+      if (!isTouchActive && !isMouseDragging && !moving && !animatingZoom && camErr < 0.08 && parErr < 0.08) {
         cam.currentX = cam.targetX;
         cam.currentY = cam.targetY;
         parallax.x = parallax.tx;
         parallax.y = parallax.ty;
-        renderOnce();
+        renderFrame(dt);
         sleeping = true;
         rafId = 0;
         return;
@@ -250,36 +364,9 @@ export function InfiniteCanvas({
     const wake = () => {
       if (sleeping || !rafId) {
         sleeping = false;
+        lastTick = performance.now();
         rafId = window.requestAnimationFrame(tick);
       }
-    };
-
-    renderOnce();
-    if (!gridAnnouncedRef.current) {
-      gridAnnouncedRef.current = true;
-      mainEl.setAttribute('data-grid-ready', 'true');
-      window.dispatchEvent(new Event('kora:grid-ready'));
-    }
-    wake();
-
-    zoomApiRef.current = {
-      setZoom: (nextZ: number) => {
-        const clamped = clamp(MIN_USER_ZOOM, MAX_USER_ZOOM, Number(nextZ.toFixed(3)));
-        const oldScale = scale;
-        const newScale = getBaseScale(window.innerWidth) * clamped;
-        const cx = window.innerWidth / 2;
-        const cy = window.innerHeight / 2;
-        const cam = camRef.current;
-        cam.targetX = cx / newScale - (cx / oldScale - cam.targetX);
-        cam.targetY = cy / newScale - (cy / oldScale - cam.targetY);
-        cam.currentX = cam.targetX;
-        cam.currentY = cam.targetY;
-        userZoomRef.current = clamped;
-        applyScale();
-        setZoomPct(Math.round(clamped * 100));
-        renderOnce();
-        wake();
-      },
     };
 
     const saveCamera = () => {
@@ -293,111 +380,262 @@ export function InfiniteCanvas({
       }
     };
 
-    const onResize = () => {
-      applyScale();
-      renderOnce();
-      wake();
+    const pushSample = (x: number, y: number) => {
+      const now = performance.now();
+      samples.push({ x, y, t: now });
+      const cutoff = now - 110;
+      while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
     };
-    const onVisibility = () => {
-      if (!document.hidden) wake();
+
+    const computeReleaseVelocity = (): { vx: number; vy: number } => {
+      if (reducedMotion || samples.length < 2) return { vx: 0, vy: 0 };
+      const first = samples[0];
+      const last = samples[samples.length - 1];
+      const dt = (last.t - first.t) / 1000;
+      if (dt < 0.008) return { vx: 0, vy: 0 };
+      // World units per second, smoothly clamped to prevent crazy flings
+      const rawVx = (last.x - first.x) / dt / scale;
+      const rawVy = (last.y - first.y) / dt / scale;
+      const maxV = 2600 / scale;
+      return {
+        vx: clamp(-maxV, maxV, rawVx * 0.92),
+        vy: clamp(-maxV, maxV, rawVy * 0.92),
+      };
     };
+
+    renderFrame(0.016);
+    if (!gridAnnouncedRef.current) {
+      gridAnnouncedRef.current = true;
+      mainEl.setAttribute('data-grid-ready', 'true');
+      window.dispatchEvent(new Event('kora:grid-ready'));
+    }
+
+    zoomApiRef.current = {
+      setZoom: (nextZ: number, anchorX?: number, anchorY?: number) => {
+        zoomAnimAnchor = {
+          x: anchorX ?? window.innerWidth / 2,
+          y: anchorY ?? window.innerHeight / 2,
+        };
+        zoomAnimTarget = clamp(MIN_USER_ZOOM, MAX_USER_ZOOM, nextZ);
+        inertia.vx = 0;
+        inertia.vy = 0;
+        wake();
+      },
+    };
+
+    // --- DESKTOP MOUSE / PEN HANDLERS (strictly ignores touch!) ---
     const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       movedRef.current = false;
-      if (!readyRef.current) return;
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      pointer = { x: e.clientX, y: e.clientY, id: e.pointerId };
-      lastDelta.x = 0;
-      lastDelta.y = 0;
+      if (!readyRef.current || e.button !== 0) return;
+      zoomAnimTarget = null;
+      inertia.vx = 0;
+      inertia.vy = 0;
+      samples = [];
+      pushSample(e.clientX, e.clientY);
+      mousePointer = { x: e.clientX, y: e.clientY, id: e.pointerId };
       wake();
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (!readyRef.current) return;
-      if (e.pointerType === 'mouse' && !reducedMotion) {
+      if (e.pointerType === 'touch' || !readyRef.current) return;
+      if (isDesktop && !reducedMotion) {
         parallax.tx = -(e.clientX / window.innerWidth - 0.5) * PARALLAX_AMP;
         parallax.ty = -(e.clientY / window.innerHeight - 0.5) * PARALLAX_AMP;
         wake();
       }
-      if (!pointer) return;
-      if (!isDragging) {
-        if (Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) < DRAG_THRESHOLD) return;
-        isDragging = true;
+      if (!mousePointer) return;
+      if (!isMouseDragging) {
+        if (Math.hypot(e.clientX - mousePointer.x, e.clientY - mousePointer.y) < DRAG_THRESHOLD) return;
+        isMouseDragging = true;
         try {
-          mainEl.setPointerCapture(pointer.id);
+          mainEl.setPointerCapture(mousePointer.id);
         } catch {
           // ignore
         }
         mainEl.classList.add('is-dragging');
         onDraggingChange(true);
       }
-      const dx = e.clientX - pointer.x;
-      const dy = e.clientY - pointer.y;
+      const dx = e.clientX - mousePointer.x;
+      const dy = e.clientY - mousePointer.y;
       camRef.current.targetX += dx / scale;
       camRef.current.targetY += dy / scale;
-      lastDelta.x = clamp(-40, 40, dx);
-      lastDelta.y = clamp(-40, 40, dy);
-      lastDelta.time = performance.now();
-      pointer = { ...pointer, x: e.clientX, y: e.clientY };
+      pushSample(e.clientX, e.clientY);
+      mousePointer = { ...mousePointer, x: e.clientX, y: e.clientY };
       wake();
     };
-    const onPointerUp = () => {
-      if (isDragging) {
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (isMouseDragging) {
         movedRef.current = true;
         mainEl.classList.remove('is-dragging');
         onDraggingChange(false);
-        if (!reducedMotion && performance.now() - lastDelta.time < 90) {
-          camRef.current.targetX += (lastDelta.x * 10) / scale;
-          camRef.current.targetY += (lastDelta.y * 10) / scale;
-        }
+        const vel = computeReleaseVelocity();
+        inertia.vx = vel.vx;
+        inertia.vy = vel.vy;
         saveCamera();
         wake();
       }
-      pointer = null;
-      isDragging = false;
+      mousePointer = null;
+      isMouseDragging = false;
+      samples = [];
     };
 
-    const activeTouches = new Map<number, { x: number; y: number }>();
-    let pinchStartDist = 0;
-    let pinchStartZoom = 1;
+    // --- DEDICATED NATIVE MOBILE TOUCH STATE MACHINE (1-finger 1:1 pan + flick + 2-finger anchored pinch-pan!) ---
+    const touchMap = new Map<number, { x: number; y: number }>();
+
     const onTouchStart = (e: TouchEvent) => {
+      if (!readyRef.current) return;
       for (const t of Array.from(e.changedTouches)) {
-        activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+        touchMap.set(t.identifier, { x: t.clientX, y: t.clientY });
       }
-      if (activeTouches.size === 2) {
-        const pts = Array.from(activeTouches.values());
-        pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        pinchStartZoom = userZoomRef.current;
-        isDragging = false;
-        pointer = null;
+      zoomAnimTarget = null;
+      inertia.vx = 0;
+      inertia.vy = 0;
+      isTouchActive = true;
+
+      if (touchMap.size === 1) {
+        const pt = Array.from(touchMap.values())[0];
+        movedRef.current = false;
+        isTouchDragging = false;
+        touchStartPos = { x: pt.x, y: pt.y };
+        touchPrevPos = { x: pt.x, y: pt.y };
+        samples = [];
+        pushSample(pt.x, pt.y);
+      } else if (touchMap.size >= 2) {
+        // Switching seamlessly into two-finger pinch anchored between fingers!
+        movedRef.current = true;
+        isTouchDragging = true;
+        mainEl.classList.add('is-dragging');
+        onDraggingChange(true);
+        const pts = Array.from(touchMap.values());
+        prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        prevPinchMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        samples = [];
       }
+      wake();
     };
+
     const onTouchMove = (e: TouchEvent) => {
+      if (!readyRef.current) return;
       for (const t of Array.from(e.changedTouches)) {
-        if (activeTouches.has(t.identifier)) {
-          activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+        if (touchMap.has(t.identifier)) {
+          touchMap.set(t.identifier, { x: t.clientX, y: t.clientY });
         }
       }
-      if (activeTouches.size === 2 && pinchStartDist > 10) {
+      if (touchMap.size >= 2) {
         e.preventDefault();
-        const pts = Array.from(activeTouches.values());
+        const pts = Array.from(touchMap.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        zoomApiRef.current?.setZoom(pinchStartZoom * (dist / pinchStartDist));
+        const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+
+        // 1. Two-finger pan first (keeps gallery glued smoothly between fingers)
+        camRef.current.targetX += (mid.x - prevPinchMid.x) / scale;
+        camRef.current.targetY += (mid.y - prevPinchMid.y) / scale;
+        camRef.current.currentX = camRef.current.targetX;
+        camRef.current.currentY = camRef.current.targetY;
+
+        // 2. Two-finger incremental zoom strictly anchored at finger midpoint
+        if (prevPinchDist > 8 && dist > 8) {
+          const factor = dist / prevPinchDist;
+          commitZoomAt(userZoomRef.current * factor, mid.x, mid.y);
+        }
+
+        prevPinchDist = dist;
+        prevPinchMid = mid;
+        wake();
+        return;
+      }
+
+      if (touchMap.size === 1) {
+        const pt = Array.from(touchMap.values())[0];
+        if (!isTouchDragging) {
+          if (Math.hypot(pt.x - touchStartPos.x, pt.y - touchStartPos.y) < DRAG_THRESHOLD) return;
+          isTouchDragging = true;
+          movedRef.current = true;
+          mainEl.classList.add('is-dragging');
+          onDraggingChange(true);
+        }
+        e.preventDefault();
+        const dx = pt.x - touchPrevPos.x;
+        const dy = pt.y - touchPrevPos.y;
+        camRef.current.targetX += dx / scale;
+        camRef.current.targetY += dy / scale;
+        touchPrevPos = { x: pt.x, y: pt.y };
+        pushSample(pt.x, pt.y);
+        wake();
       }
     };
+
     const onTouchEnd = (e: TouchEvent) => {
-      for (const t of Array.from(e.changedTouches)) activeTouches.delete(t.identifier);
+      for (const t of Array.from(e.changedTouches)) {
+        touchMap.delete(t.identifier);
+      }
+
+      if (touchMap.size === 1) {
+        // User lifted one finger after pinching -> seamlessly resume 1-finger pan with zero jump!
+        const pt = Array.from(touchMap.values())[0];
+        touchPrevPos = { x: pt.x, y: pt.y };
+        prevPinchDist = 0;
+        samples = [];
+        pushSample(pt.x, pt.y);
+        return;
+      }
+
+      if (touchMap.size === 0) {
+        isTouchActive = false;
+        prevPinchDist = 0;
+        if (isTouchDragging) {
+          mainEl.classList.remove('is-dragging');
+          onDraggingChange(false);
+          const vel = computeReleaseVelocity();
+          inertia.vx = vel.vx;
+          inertia.vy = vel.vy;
+          saveCamera();
+          // Keep movedRef true briefly to block accidental ghost click right after drag
+          window.setTimeout(() => {
+            movedRef.current = false;
+          }, 80);
+          wake();
+        }
+        isTouchDragging = false;
+        samples = [];
+      }
     };
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (!readyRef.current) return;
+      inertia.vx = 0;
+      inertia.vy = 0;
       if (e.ctrlKey || e.metaKey) {
-        zoomApiRef.current?.setZoom(userZoomRef.current + (e.deltaY < 0 ? 0.14 : -0.14));
+        const base = zoomAnimTarget ?? userZoomRef.current;
+        const next = base * Math.exp(-e.deltaY * 0.0022);
+        zoomApiRef.current?.setZoom(next, e.clientX, e.clientY);
         return;
       }
       const mult = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? window.innerHeight * 0.85 : 1;
       camRef.current.targetX -= (e.deltaX * mult) / scale;
       camRef.current.targetY -= (e.deltaY * mult) / scale;
       wake();
+    };
+
+    const onResize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      // Ignore tiny mobile URL-bar height shifts so canvas never resets or flickers
+      if (Math.abs(vw - lastResizeW) < 40 && Math.abs(vh - lastResizeH) < 90) return;
+      lastResizeW = vw;
+      lastResizeH = vh;
+      const nextDims = calcPoolDims(vw, vh);
+      applyScale();
+      setDims((prev) =>
+        prev.cols === nextDims.cols && prev.rows === nextDims.rows ? prev : nextDims
+      );
+      wake();
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden) wake();
     };
 
     mainEl.addEventListener('pointerdown', onPointerDown);
@@ -407,6 +645,7 @@ export function InfiniteCanvas({
     mainEl.addEventListener('touchstart', onTouchStart, { passive: true });
     mainEl.addEventListener('touchmove', onTouchMove, { passive: false });
     mainEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    mainEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
     mainEl.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('resize', onResize, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
@@ -422,6 +661,7 @@ export function InfiniteCanvas({
       mainEl.removeEventListener('touchstart', onTouchStart);
       mainEl.removeEventListener('touchmove', onTouchMove);
       mainEl.removeEventListener('touchend', onTouchEnd);
+      mainEl.removeEventListener('touchcancel', onTouchEnd);
       mainEl.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -429,6 +669,7 @@ export function InfiniteCanvas({
   }, [tiles, periodX, periodY, onDraggingChange]);
 
   const handleTileEnter = useCallback((e: React.PointerEvent<HTMLButtonElement>, title: string) => {
+    if (e.pointerType === 'touch') return;
     const label = e.currentTarget.querySelector<HTMLElement>('[data-tile-title]');
     scrambleElement(label, title, 480);
   }, []);
@@ -444,8 +685,12 @@ export function InfiniteCanvas({
       className="fixed inset-0 select-none overflow-hidden bg-[var(--bg)]"
       aria-label="Infinite product gallery — drag, pinch, or tap any piece"
     >
-      {/* Architectural crosshair drafting table */}
-      <div ref={bgRef} data-grid-bg="" className="loum-grid-bg pointer-events-none fixed inset-0" />
+      {/* Oversized GPU-translated drafting grid — zero full-screen repaint per frame! */}
+      <div
+        ref={bgRef}
+        data-grid-bg=""
+        className="loum-grid-bg pointer-events-none fixed -inset-[840px]"
+      />
 
       {/* Center + crosshair */}
       <div
@@ -457,7 +702,7 @@ export function InfiniteCanvas({
         <span className="absolute bottom-0 left-1/2 top-0 w-px -translate-x-1/2 bg-current" />
       </div>
 
-      {/* Seamless Infinite Torus World — zero empty bottom rows at ANY zoom or aspect ratio */}
+      {/* Seamless Infinite Torus World — zero React re-renders during drag or pinch! */}
       <div ref={worldRef} className="pointer-events-none fixed inset-0 origin-top-left">
         {tiles.map((t) => (
           <button
@@ -520,14 +765,14 @@ export function InfiniteCanvas({
         ))}
       </div>
 
-      {/* Quiet mobile reset pill — shown strictly when zoomed away from 100% */}
-      {zoomPct !== 100 ? (
+      {/* Quiet mobile reset pill — boolean mounted once, label updated via ref (0 re-renders!) */}
+      {isZoomed ? (
         <button
           type="button"
           onClick={() => zoomApiRef.current?.setZoom(1)}
           className="pointer-events-auto fixed right-4 top-[calc(var(--header-h)+8px)] z-30 rounded-full bg-[var(--menu-bg)] px-3 py-1.5 text-[11px] font-bold uppercase tabular-nums text-[var(--ink)] shadow-[var(--menu-shadow)] md:hidden"
         >
-          {zoomPct}% · Reset
+          <span ref={mobileZoomTextRef}>{Math.round(userZoomRef.current * 100)}% · Reset</span>
         </button>
       ) : null}
 
@@ -537,7 +782,7 @@ export function InfiniteCanvas({
         className="kora-footer-scrim pointer-events-none fixed inset-x-0 bottom-0 z-10 hidden h-16 md:block"
       />
 
-      {/* Razor-legible corner HUD (theme-aware var(--ink-subtle), zero jagged blend-mode splits) */}
+      {/* Razor-legible corner HUD (desktop only) */}
       <div
         data-hud=""
         className="pointer-events-none fixed left-4 top-[calc(var(--header-h)-14px)] z-40 hidden text-[10px] uppercase leading-none tracking-[0.02em] text-[var(--ink-muted)] tabular-nums md:block"
@@ -572,12 +817,13 @@ export function InfiniteCanvas({
           −
         </button>
         <button
+          ref={desktopZoomRef}
           type="button"
           onClick={() => zoomApiRef.current?.setZoom(1)}
           title="Reset canvas zoom to 100%"
           className="cursor-pointer underline-offset-4 hover:text-[var(--ink)] hover:underline"
         >
-          {zoomPct}%
+          100%
         </button>
         <button
           type="button"

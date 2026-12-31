@@ -401,24 +401,26 @@ html[data-morph-target='hero'] [data-hero-media] {
   transform: translateX(-50%);
 }
 
-/* Infinite canvas tile calm hover */
+/* Infinite canvas tile calm hover (zero mobile sticky-hover & halved GPU layers) */
 .loum-tile {
   will-change: transform;
+  contain: layout style;
 }
 .loum-tile-title {
   color: var(--neutral-400);
   transition: color 0.25s ease;
 }
-.loum-tile img {
-  transition: transform 0.75s cubic-bezier(0.2, 0.7, 0, 1);
-  will-change: transform;
-}
-.loum-tile:hover .loum-tile-title,
-.loum-tile:focus-visible .loum-tile-title {
-  color: var(--ink);
-}
-.loum-tile:hover img {
-  transform: scale(1.035);
+@media (hover: hover) and (pointer: fine) {
+  .loum-tile img {
+    transition: transform 0.75s cubic-bezier(0.2, 0.7, 0, 1);
+  }
+  .loum-tile:hover .loum-tile-title,
+  .loum-tile:focus-visible .loum-tile-title {
+    color: var(--ink);
+  }
+  .loum-tile:hover img {
+    transform: scale(1.035);
+  }
 }
 [data-grid] {
   overscroll-behavior: none;
@@ -426,6 +428,10 @@ html[data-morph-target='hero'] [data-hero-media] {
 }
 [data-grid].is-dragging .loum-tile {
   pointer-events: none;
+}
+.loum-grid-bg {
+  will-change: transform;
+  contain: strict;
 }
 
 /* Whisper-clean floating bottom pill & upward sheet (concentric R_outer=22 / p=5 / R_inner=17) */
