@@ -28,6 +28,7 @@ import {
 interface FloatingDockProps {
   view: AppView;
   drawer: DrawerMode;
+  moreScreen: 'menu' | 'how' | 'calc' | 'buyers' | 'settings';
   products: ProductItem[];
   bag: QuoteBagItem[];
   leads: BuyerLead[];
@@ -37,6 +38,7 @@ interface FloatingDockProps {
   onSelectIndex: () => void;
   onSelectList: () => void;
   onSetDrawer: (d: DrawerMode) => void;
+  onSetMoreScreen: (s: 'menu' | 'how' | 'calc' | 'buyers' | 'settings') => void;
   onToggleDark: () => void;
   onToggleMarginMode: () => void;
   onUpdateQty: (lineId: string, qty: number, tier: QuoteBagItem['tier']) => void;
@@ -67,6 +69,7 @@ function getIstClock(): string {
 export function FloatingDock({
   view,
   drawer,
+  moreScreen,
   products,
   bag,
   leads,
@@ -76,6 +79,7 @@ export function FloatingDock({
   onSelectIndex,
   onSelectList,
   onSetDrawer,
+  onSetMoreScreen,
   onToggleDark,
   onToggleMarginMode,
   onUpdateQty,
@@ -91,9 +95,17 @@ export function FloatingDock({
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const [clock, setClock] = useState(getIstClock);
-  const [moreScreen, setMoreScreen] = useState<MoreScreen>('menu');
   const [navDir, setNavDir] = useState<'forward' | 'back'>('forward');
+  const prevScreenRef = useRef<MoreScreen>(moreScreen);
   const [showAdvancedCalc, setShowAdvancedCalc] = useState(false);
+
+  // Direction follows menu <-> sub-screen transitions cleanly for BOTH clicks & OS Back!
+  useEffect(() => {
+    if (moreScreen !== prevScreenRef.current) {
+      setNavDir(moreScreen === 'menu' ? 'back' : 'forward');
+      prevScreenRef.current = moreScreen;
+    }
+  }, [moreScreen]);
 
   // Keep drawer mounted slightly after close so accordion collapses smoothly instead of popping!
   const [renderedDrawer, setRenderedDrawer] = useState<DrawerMode>('none');
@@ -102,7 +114,6 @@ export function FloatingDock({
   useEffect(() => {
     if (drawer !== 'none') {
       setRenderedDrawer(drawer);
-      if (drawer === 'about') setMoreScreen('menu');
       return;
     }
     const t = window.setTimeout(() => setRenderedDrawer('none'), 290);
@@ -192,7 +203,7 @@ export function FloatingDock({
 
   const openMoreSub = (screen: MoreScreen) => {
     setNavDir(screen === 'menu' ? 'back' : 'forward');
-    setMoreScreen(screen);
+    onSetMoreScreen(screen);
   };
 
   const copyText = async (txt: string, msg: string, id?: string) => {

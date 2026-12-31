@@ -23,6 +23,7 @@ interface ProductFileViewProps {
   showMarginMode: boolean;
   isMorphing?: boolean;
   onLightboxChange?: (open: boolean) => void;
+  forceCloseLightboxSeq?: number;
 }
 
 /**
@@ -42,6 +43,7 @@ export function ProductFileView({
   showMarginMode,
   isMorphing = false,
   onLightboxChange,
+  forceCloseLightboxSeq = 0,
 }: ProductFileViewProps) {
   const [tier, setTier] = useState<OrderTierKey>('100');
   const [qty, setQty] = useState(100);
@@ -99,6 +101,15 @@ export function ProductFileView({
   useEffect(() => {
     onLightboxChange?.(lightbox !== null);
   }, [lightbox, onLightboxChange]);
+
+  // OS Back button closes an open lightbox cleanly without leaving the product page
+  const lastForceSeqRef = useRef(forceCloseLightboxSeq);
+  useEffect(() => {
+    if (forceCloseLightboxSeq !== lastForceSeqRef.current) {
+      lastForceSeqRef.current = forceCloseLightboxSeq;
+      setLightbox(null);
+    }
+  }, [forceCloseLightboxSeq]);
 
   useEffect(() => {
     setTier('100');

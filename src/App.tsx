@@ -15,12 +15,29 @@ import { MorphLayer, FlyToQuoteLayer, type MorphRequest, type FlyToQuoteRequest 
 
 const STATUS_ORDER: LeadStatus[] = ['New', 'Sent', 'Sample', 'Advance', 'Closed'];
 
+type MoreScreen = 'menu' | 'how' | 'calc' | 'buyers' | 'settings';
+
+interface NavSnapshot {
+  __kora: true;
+  view: AppView;
+  productId: string;
+  drawer: DrawerMode;
+  moreScreen: MoreScreen;
+  lightbox: boolean;
+}
+
+function makeSnapKey(s: Omit<NavSnapshot, '__kora'>): string {
+  return `${s.view}|${s.productId}|${s.drawer}|${s.moreScreen}|${s.lightbox ? 1 : 0}`;
+}
+
 export default function App() {
   const [view, setView] = useState<AppView>('index');
   const [activeProductId, setActiveProductId] = useState(PRODUCTS[0].id);
   const [drawer, setDrawer] = useState<DrawerMode>('none');
+  const [moreScreen, setMoreScreen] = useState<MoreScreen>('menu');
   const [dragging, setDragging] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [forceCloseLightboxSeq, setForceCloseLightboxSeq] = useState(0);
   const [morph, setMorph] = useState<MorphRequest | null>(null);
   const morphSeqRef = useRef(0);
   const [flyQuote, setFlyQuote] = useState<FlyToQuoteRequest | null>(null);
@@ -28,8 +45,101 @@ export default function App() {
   const [quoteBumpKey, setQuoteBumpKey] = useState(0);
   const originViewRef = useRef<'index' | 'list'>('index');
 
-  // Faithful to Studio Loum: ALWAYS play the card-deal intro on fresh browser load/refresh,
-  // skipping only when reduced motion is requested (never stuck hidden by sessionStorage).
+  // Track latest navigation state cleanly for History API popstate (OS Back / edge swipe)
+  const navStateRef = useRef<Omit<NavSnapshot, '__kora'>>({
+    view: 'index',
+    productId: PRODUCTS[0].id,
+    drawer: 'none',
+    moreScreen: 'menu',
+    lightbox: false,
+  });
+  const isPoppingRef = useRef(false);
+
+  navStateRef.current = {
+    view,
+    productId: activeProductId,
+    drawer,
+    moreScreen,
+    lightbox: lightboxOpen,
+  };
+
+  const pushSnap = useCallback((next: Omit<NavSnapshot, '__kora'>) => {
+    if (typeof window === 'undefined') return;
+    const curr = window.history.state as NavSnapshot | null;
+    if (curr?.__kora && makeSnapKey(curr) === makeSnapKey(next)) return;
+    const payload: NavSnapshot = { __kora: true, ...next };
+    window.history.pushState(payload, '');
+  }, []);
+
+  // Initialize root history entry once & handle Android/iOS/Browser Back button step-by-step
+  useEffect(() => {
+    const initial: NavSnapshot = {
+      __kora: true,
+      view: 'index',
+      productId: PRODUCTS[0].id,
+      drawer: 'none',
+      moreScreen: 'menu',
+      lightbox: false,
+    };
+    const existing = window.history.state as NavSnapshot | null;
+    if (!existing?.__kora) {
+      window.history.replaceState(initial, '');
+    } else {
+      // Restore clean snapshot if user reloaded mid-session
+      setView(existing.view);
+      setActiveProductId(existing.productId || PRODUCTS[0].id);
+      setDrawer(existing.drawer || 'none');
+      setMoreScreen(existing.moreScreen || 'menu');
+    }
+
+    const onPopState = (e: PopStateEvent) => {
+      const target = e.state as NavSnapshot | null;
+      if (!target?.__kora) return;
+
+      isPoppingRef.current = true;
+      const prev = navStateRef.current;
+
+      // 1. Stepping back out of an open Zoom Lightbox keeps user on the product page
+      if (prev.lightbox && !target.lightbox) {
+        setForceCloseLightboxSeq((n) => n + 1);
+        setLightboxOpen(false);
+      }
+
+      // 2. Sync drawer & More sub-screen smoothly
+      setDrawer(target.drawer);
+      setMoreScreen(target.moreScreen);
+
+      // 3. Smooth photo morph when OS Back returns from Product -> Gallery/Catalog
+      if (prev.view === 'product' && (target.view === 'index' || target.view === 'list')) {
+        const hero = document.querySelector<HTMLElement>('[data-hero-media]');
+        const rect = hero?.getBoundingClientRect();
+        const prevProd = PRODUCTS.find((p) => p.id === prev.productId) ?? PRODUCTS[0];
+        if (rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight) {
+          morphSeqRef.current += 1;
+          setMorph({
+            id: morphSeqRef.current,
+            src: prevProd.image,
+            productId: prevProd.id,
+            from: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+            targetSelector: target.view === 'list' ? 'card' : 'tile',
+            durationMs: 520,
+          });
+        }
+      }
+
+      setActiveProductId(target.productId || PRODUCTS[0].id);
+      setView(target.view);
+
+      window.setTimeout(() => {
+        isPoppingRef.current = false;
+      }, 0);
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Always play the card-deal intro on fresh load/refresh unless reduced motion is set
   const [showLoader, setShowLoader] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -62,14 +172,12 @@ export default function App() {
     writeCache('buyer_leads', leads);
   }, [leads]);
 
-  // Smooth Lenis-equivalent inertia scroll on scrollable Catalog & Product File views
   useEffect(() => {
     if (view !== 'list' && view !== 'product') return;
     scrollToImmediate(0);
     return enableSmoothScroll();
   }, [view]);
 
-  // Pause background smooth scroll cleanly while drawer or lightbox is open
   useEffect(() => {
     const shouldPause = drawer !== 'none' || lightboxOpen;
     if (!shouldPause) return;
@@ -77,7 +185,6 @@ export default function App() {
     return () => pauseSmoothScroll(false);
   }, [drawer, lightboxOpen]);
 
-  // Measure header height into --header-h
   useEffect(() => {
     const h = headerRef.current;
     if (!h) return;
@@ -107,7 +214,6 @@ export default function App() {
   const prevProduct = PRODUCTS[(activeIdx - 1 + PRODUCTS.length) % PRODUCTS.length];
   const nextProduct = PRODUCTS[(activeIdx + 1) % PRODUCTS.length];
 
-  // Warm browser image cache on mount so every view switch is instant
   useEffect(() => {
     PRODUCTS.forEach((p) => {
       const img = new Image();
@@ -119,8 +225,9 @@ export default function App() {
   const handleOpenProduct = useCallback(
     (id: string, sourceRect?: DOMRect, isNextMorph = false) => {
       const targetProd = PRODUCTS.find((p) => p.id === id);
-      if (view === 'index' || view === 'list') {
-        originViewRef.current = view;
+      const curr = navStateRef.current;
+      if (curr.view === 'index' || curr.view === 'list') {
+        originViewRef.current = curr.view;
       }
       if (sourceRect && sourceRect.width > 0 && sourceRect.height > 0 && targetProd) {
         morphSeqRef.current += 1;
@@ -141,23 +248,34 @@ export default function App() {
       }
       setActiveProductId(id);
       setDrawer('none');
+      setMoreScreen('menu');
       setView('product');
+      pushSnap({
+        view: 'product',
+        productId: id,
+        drawer: 'none',
+        moreScreen: 'menu',
+        lightbox: false,
+      });
     },
-    [view]
+    [pushSnap]
   );
 
   const handleCloseProductTo = useCallback(
     (dest: 'index' | 'list') => {
+      const curr = navStateRef.current;
       setDrawer('none');
-      if (view === 'product') {
+      setMoreScreen('menu');
+      if (curr.view === 'product') {
         const hero = document.querySelector<HTMLElement>('[data-hero-media]');
         const rect = hero?.getBoundingClientRect();
+        const prod = PRODUCTS.find((p) => p.id === curr.productId) ?? PRODUCTS[0];
         if (rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight) {
           morphSeqRef.current += 1;
           setMorph({
             id: morphSeqRef.current,
-            src: activeProduct.image,
-            productId: activeProduct.id,
+            src: prod.image,
+            productId: prod.id,
             from: {
               left: rect.left,
               top: rect.top,
@@ -170,8 +288,100 @@ export default function App() {
         }
       }
       setView(dest);
+      pushSnap({
+        view: dest,
+        productId: curr.productId,
+        drawer: 'none',
+        moreScreen: 'menu',
+        lightbox: false,
+      });
     },
-    [view, activeProduct.id, activeProduct.image]
+    [pushSnap]
+  );
+
+  const handleSetDrawer = useCallback(
+    (nextDrawer: DrawerMode) => {
+      const curr = navStateRef.current;
+      if (nextDrawer === curr.drawer) return;
+
+      if (nextDrawer === 'none') {
+        // Pop 1 step (or 2 steps when closing straight from a More sub-screen) so OS Back stays 1:1 synced
+        const st = window.history.state as NavSnapshot | null;
+        if (st?.__kora && st.drawer !== 'none' && !isPoppingRef.current) {
+          setDrawer('none');
+          setMoreScreen('menu');
+          const steps = st.drawer === 'about' && st.moreScreen !== 'menu' ? -2 : -1;
+          window.history.go(steps);
+          return;
+        }
+        setDrawer('none');
+        setMoreScreen('menu');
+        return;
+      }
+
+      const nextMore: MoreScreen = nextDrawer === 'about' ? 'menu' : curr.moreScreen;
+      setDrawer(nextDrawer);
+      setMoreScreen(nextMore);
+      pushSnap({
+        view: curr.view,
+        productId: curr.productId,
+        drawer: nextDrawer,
+        moreScreen: nextMore,
+        lightbox: curr.lightbox,
+      });
+    },
+    [pushSnap]
+  );
+
+  const handleSetMoreScreen = useCallback(
+    (screen: MoreScreen) => {
+      const curr = navStateRef.current;
+      if (screen === curr.moreScreen) return;
+      if (screen === 'menu') {
+        const st = window.history.state as NavSnapshot | null;
+        if (st?.__kora && st.drawer === 'about' && st.moreScreen !== 'menu' && !isPoppingRef.current) {
+          setMoreScreen('menu');
+          window.history.back();
+          return;
+        }
+        setMoreScreen('menu');
+        return;
+      }
+      setMoreScreen(screen);
+      pushSnap({
+        view: curr.view,
+        productId: curr.productId,
+        drawer: 'about',
+        moreScreen: screen,
+        lightbox: curr.lightbox,
+      });
+    },
+    [pushSnap]
+  );
+
+  const handleLightboxChange = useCallback(
+    (open: boolean) => {
+      const curr = navStateRef.current;
+      if (open === curr.lightbox) return;
+      setLightboxOpen(open);
+      if (isPoppingRef.current) return;
+
+      if (open) {
+        pushSnap({
+          view: curr.view,
+          productId: curr.productId,
+          drawer: curr.drawer,
+          moreScreen: curr.moreScreen,
+          lightbox: true,
+        });
+      } else {
+        const st = window.history.state as NavSnapshot | null;
+        if (st?.__kora && st.lightbox) {
+          window.history.back();
+        }
+      }
+    },
+    [pushSnap]
   );
 
   const handleMorphComplete = useCallback((req: MorphRequest) => {
@@ -239,10 +449,10 @@ export default function App() {
       {/* Custom + Reticle Cursor (desktop only) */}
       <CustomReticle dragging={dragging} />
 
-      {/* Faithful Studio Loum card-deal intro (always runs on fresh load/refresh) */}
+      {/* Faithful Studio Loum card-deal intro */}
       {showLoader ? <DealLoader onComplete={handleLoaderComplete} /> : null}
 
-      {/* Razor-legible feathered header — zero jagged blend overlap over photos */}
+      {/* Razor-legible feathered header */}
       <header
         ref={headerRef}
         className="kora-header-scrim no-print pointer-events-none fixed inset-x-0 top-0 z-40 grid grid-cols-12 items-start px-4 pb-6 pt-3.5 text-[var(--ink)] sm:px-6"
@@ -311,14 +521,16 @@ export default function App() {
           onAddToBag={handleAddToBag}
           showMarginMode={showMarginMode}
           isMorphing={Boolean(morph)}
-          onLightboxChange={setLightboxOpen}
+          onLightboxChange={handleLightboxChange}
+          forceCloseLightboxSeq={forceCloseLightboxSeq}
         />
       ) : null}
 
-      {/* Crystal-clear floating bottom dock with sliding active pill */}
+      {/* Crystal-clear iconic floating bottom dock */}
       <FloatingDock
         view={view}
         drawer={drawer}
+        moreScreen={moreScreen}
         products={PRODUCTS}
         bag={bag}
         leads={leads}
@@ -327,7 +539,8 @@ export default function App() {
         quoteBumpKey={quoteBumpKey}
         onSelectIndex={() => handleCloseProductTo('index')}
         onSelectList={() => handleCloseProductTo('list')}
-        onSetDrawer={setDrawer}
+        onSetDrawer={handleSetDrawer}
+        onSetMoreScreen={handleSetMoreScreen}
         onToggleDark={() => setDark((d) => !d)}
         onToggleMarginMode={() =>
           setShowMarginMode((m) => {
