@@ -455,36 +455,40 @@ export function ImageLightbox({ slides, initialIndex, sourceRect, onClose }: Ima
           })}
         </div>
 
-        {/* Floating circular Prev / Next arrows */}
-        {slides.length > 1 ? (
-          <>
-            <button
-              type="button"
-              aria-label="Previous image"
-              style={{ opacity: chromeVisible ? 1 : 0 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                goToSlide(index - 1);
-              }}
-              className="fixed left-3 top-1/2 z-[3215] flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--menu-bg)] text-[var(--ink)] shadow-[var(--menu-shadow)] transition-opacity hover:opacity-80 sm:left-6 sm:h-11 sm:w-11"
-            >
-              <ChevronLeft className="h-4 w-4 sm:h-5 sm:w-5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Next image"
-              style={{ opacity: chromeVisible ? 1 : 0 }}
-              onClick={(e) => {
-                e.stopPropagation();
-                goToSlide(index + 1);
-              }}
-              className="fixed right-3 top-1/2 z-[3215] flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--menu-bg)] text-[var(--ink)] shadow-[var(--menu-shadow)] transition-opacity hover:opacity-80 sm:right-6 sm:h-11 sm:w-11"
-            >
-              <ChevronRight className="h-4 w-4 sm:h-5 sm:w-5" />
-            </button>
-          </>
-        ) : null}
+        {/* End carousel track */}
       </div>
+
+      {/* Floating circular Prev / Next arrows rendered OUTSIDE stageRef so pointer capture never steals clicks! */}
+      {slides.length > 1 ? (
+        <>
+          <button
+            type="button"
+            aria-label="Previous image"
+            style={{ opacity: chromeVisible ? 1 : 0 }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              goToSlide(index - 1);
+            }}
+            className="fixed left-3 top-1/2 z-[3215] flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--menu-bg)] text-[var(--ink)] shadow-[var(--menu-shadow)] transition-opacity hover:opacity-80 sm:left-6 sm:h-11 sm:w-11"
+          >
+            <ChevronLeft className="h-4 w-4 sm:h-5 sm:w-5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Next image"
+            style={{ opacity: chromeVisible ? 1 : 0 }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              goToSlide(index + 1);
+            }}
+            className="fixed right-3 top-1/2 z-[3215] flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--menu-bg)] text-[var(--ink)] shadow-[var(--menu-shadow)] transition-opacity hover:opacity-80 sm:right-6 sm:h-11 sm:w-11"
+          >
+            <ChevronRight className="h-4 w-4 sm:h-5 sm:w-5" />
+          </button>
+        </>
+      ) : null}
 
       {/* Matching floating concentric bottom pill controls */}
       <div
