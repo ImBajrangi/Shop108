@@ -630,7 +630,15 @@ html.dark .loum-dock-indicator {
 }
 
 [data-nav] {
-  transition: transform 720ms cubic-bezier(0.76, 0, 0.24, 1);
+  transition: transform 720ms cubic-bezier(0.76, 0, 0.24, 1), opacity 220ms ease;
+}
+
+/* Auto-hide closed floating dock while mobile soft keyboard is open (zero overlap / peek) */
+html.keyboard-open [data-nav]:not(.is-open) {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, 150%, 0);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 
 /* Hero SplitText-style line mask reveal */

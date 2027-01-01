@@ -59,7 +59,7 @@ export function CatalogListView({ products, onOpenProduct, showMarginMode }: Cat
 
   useLayoutEffect(() => {
     measureLayout();
-  }, [measureLayout]);
+  }, [measureLayout, searchOpen]);
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -95,11 +95,11 @@ export function CatalogListView({ products, onOpenProduct, showMarginMode }: Cat
   const animKey = `${cat}_${layout}_${query}`;
 
   return (
-    <main className="view-enter mx-auto min-h-dvh max-w-[1440px] bg-[var(--bg)] px-4 pb-36 pt-20 sm:px-6 sm:pt-24">
-      {/* Header Row */}
-      <div className="mb-6 flex flex-col gap-5 sm:mb-8 sm:flex-row sm:items-end sm:justify-between">
+    <main className="view-enter mx-auto min-h-dvh max-w-[1440px] bg-[var(--bg)] px-4 pb-36 pt-18 sm:px-6 sm:pt-24">
+      {/* Header Row — single-line self-fitting toolbar on every viewport (320px..1440px) */}
+      <div className="mb-4 flex flex-col gap-3.5 sm:mb-7 sm:flex-row sm:items-end sm:justify-between sm:gap-5">
         <div className="flex items-baseline gap-3">
-          <h1 className="loum-tight text-[clamp(2.4rem,5vw,4.4rem)] text-[var(--ink)]">
+          <h1 className="loum-tight text-[clamp(2.25rem,5vw,4.4rem)] text-[var(--ink)]">
             Catalog
           </h1>
           <span className="text-[12px] tabular-nums text-[var(--ink-muted)]">
@@ -107,11 +107,19 @@ export function CatalogListView({ products, onOpenProduct, showMarginMode }: Cat
           </span>
         </div>
 
-        {/* Search + Grid/List Sliding Pill */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div
-            className={`flex h-10 items-center overflow-hidden rounded-full bg-[var(--neutral-100)] transition-[width,padding] duration-300 ease-out ${
-              searchOpen ? 'w-[min(240px,calc(100vw-8rem))] px-3.5' : 'w-10 justify-center'
+        {/* Search + Grid/List Sliding Pill — NEVER wraps onto an orphan line */}
+        <div className="flex w-full min-w-0 flex-nowrap items-center justify-between gap-2 sm:w-auto sm:justify-end sm:gap-2.5">
+          <form
+            role="search"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              searchInputRef.current?.blur();
+            }}
+            className={`flex h-10 items-center overflow-hidden rounded-full bg-[var(--neutral-100)] transition-[width,flex-grow,padding] duration-300 ease-out ${
+              searchOpen
+                ? 'min-w-0 flex-1 px-3 sm:w-[240px] sm:flex-none sm:px-3.5'
+                : 'w-10 shrink-0 justify-center'
             }`}
           >
             <button
@@ -125,23 +133,40 @@ export function CatalogListView({ products, onOpenProduct, showMarginMode }: Cat
                   setSearchOpen(true);
                 }
               }}
-              className="flex shrink-0 items-center justify-center text-[var(--ink)]"
+              className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--ink)]"
             >
               {searchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
             </button>
             {searchOpen ? (
               <input
                 ref={searchInputRef}
-                type="text"
+                type="search"
+                name="catalog-filter"
+                inputMode="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-form-type="other"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                aria-label="Search products or HS code"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setQuery('');
+                    setSearchOpen(false);
+                  }
+                }}
                 placeholder="Search item or HS code"
-                className="ml-2 w-full bg-transparent text-[13px] font-medium text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                className="ml-1.5 min-w-0 flex-1 bg-transparent text-[13.5px] font-medium text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
               />
             ) : null}
-          </div>
+          </form>
 
-          <div ref={layoutTrackRef} className="kora-seg-track">
+          <div ref={layoutTrackRef} className="kora-seg-track shrink-0">
             <span
               aria-hidden="true"
               className="kora-seg-indicator"
@@ -158,12 +183,12 @@ export function CatalogListView({ products, onOpenProduct, showMarginMode }: Cat
               type="button"
               aria-label="Grid view"
               onClick={() => setLayout('grid')}
-              className={`relative z-10 inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-bold transition-colors ${
-                layout === 'grid' ? 'text-[var(--bg)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-              }`}
+              className={`relative z-10 inline-flex h-[34px] items-center justify-center gap-1.5 rounded-full text-[12px] font-bold transition-colors ${
+                searchOpen ? 'w-[34px] sm:w-auto sm:px-3' : 'px-3'
+              } ${layout === 'grid' ? 'text-[var(--bg)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'}`}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Grid</span>
+              <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+              <span className={searchOpen ? 'hidden sm:inline' : ''}>Grid</span>
             </button>
             <button
               ref={(el) => {
@@ -172,20 +197,25 @@ export function CatalogListView({ products, onOpenProduct, showMarginMode }: Cat
               type="button"
               aria-label="List view"
               onClick={() => setLayout('rows')}
-              className={`relative z-10 inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-bold transition-colors ${
-                layout === 'rows' ? 'text-[var(--bg)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-              }`}
+              className={`relative z-10 inline-flex h-[34px] items-center justify-center gap-1.5 rounded-full text-[12px] font-bold transition-colors ${
+                searchOpen ? 'w-[34px] sm:w-auto sm:px-3' : 'px-3'
+              } ${layout === 'rows' ? 'text-[var(--bg)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'}`}
             >
-              <ListIcon className="h-3.5 w-3.5" />
-              <span>List</span>
+              <ListIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className={searchOpen ? 'hidden sm:inline' : ''}>List</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Scrollable Sliding Category Pill Bar */}
-      <div className="mb-10 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <div ref={catTrackRef} className="kora-seg-track" role="tablist" aria-label="Filter by category">
+      {/* Scrollable Sliding Category Pill Bar — flush width on mobile */}
+      <div className="mb-6 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] sm:mb-10 [&::-webkit-scrollbar]:hidden">
+        <div
+          ref={catTrackRef}
+          className="kora-seg-track w-max min-w-full justify-between sm:w-auto sm:min-w-0 sm:justify-start"
+          role="tablist"
+          aria-label="Filter by category"
+        >
           <span
             aria-hidden="true"
             className="kora-seg-indicator"

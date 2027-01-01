@@ -195,6 +195,52 @@ export default function App() {
     return () => ro.disconnect();
   }, []);
 
+  // Automatically hide closed bottom dock whenever mobile soft keyboard is open
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    let baselineH = window.innerHeight;
+
+    const isTextField = (el: Element | null) => {
+      if (!el) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['range', 'checkbox', 'radio', 'button', 'submit', 'file'].includes(type);
+      }
+      return (el as HTMLElement).isContentEditable;
+    };
+
+    const sync = () => {
+      const focused = isTextField(document.activeElement);
+      const currH = vv ? vv.height : window.innerHeight;
+      if (!focused && currH > baselineH) baselineH = currH;
+      const shrunk = currH < Math.max(baselineH, window.innerHeight) * 0.8;
+      root.classList.toggle('keyboard-open', focused || shrunk);
+    };
+
+    const onResize = () => {
+      if (!isTextField(document.activeElement)) {
+        baselineH = window.innerHeight;
+      }
+      sync();
+    };
+
+    window.addEventListener('focusin', sync);
+    window.addEventListener('focusout', sync);
+    vv?.addEventListener('resize', onResize);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => {
+      root.classList.remove('keyboard-open');
+      window.removeEventListener('focusin', sync);
+      window.removeEventListener('focusout', sync);
+      vv?.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
   const showToast = useCallback((msg: string) => setToast(msg), []);
   useEffect(() => {
     if (!toast) return;
